@@ -1,0 +1,56 @@
+name: Check market
+
+on:
+  schedule:
+    # Every 10 minutes, roughly 13:00–21:00 UTC (covers US market hours across DST).
+    # Actions cron is UTC and can be delayed a few minutes; the code re-checks that
+    # it is really market hours in America/New_York, so a loose cron is fine.
+    - cron: "*/10 13-20 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      test:
+        description: "Send a test notification instead of checking the market"
+        type: boolean
+        default: false
+
+# Allow the workflow to commit the updated state.json back to the repo.
+permissions:
+  contents: write
+
+concurrency:
+  group: check-market
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Run detector
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+        run: |
+          if [ "${{ inputs.test }}" = "true" ]; then
+            python src/main.py --test
+          else
+            python src/main.py
+          fi
+
+      - name: Commit state if it changed
+        if: ${{ inputs.test != true }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          if ! git diff --quiet state.json; then
+            git add state.json
+            git commit -m "Update alert state [skip ci]"
+            git push
+          fi

@@ -1,0 +1,27 @@
+# Market Down Detector — configuration
+# Edit these values to change what gets watched and when alerts fire.
+
+indices:
+  - name: "S&P 500"
+    symbol: "^GSPC"
+  - name: "Nasdaq Composite"
+    symbol: "^IXIC"
+  - name: "Dow Jones"
+    symbol: "^DJI"
+
+triggers:
+  # Daily drop from the previous close (percent). Fires at most once per day each.
+  daily_drops: [3, 5]
+  # S&P 500-style circuit-breaker levels, drop from previous close (percent).
+  circuit_breakers: [7, 13, 20]
+  # Drawdown from the 52-week high (percent). Fires once per episode.
+  correction: 10   # "correction"
+  bear: 20         # "bear market"
+
+limits:
+  max_alerts_per_day: 3
+  # Market hours in America/New_York (24h clock). Alerts only fire inside this window.
+  market_open: "09:30"
+  market_close: "16:00"
+
+footer: "Info only, not financial advice."
