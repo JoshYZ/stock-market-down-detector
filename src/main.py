@@ -3,9 +3,12 @@
 Run locally:
     python src/main.py --dry-run     # print, never send
     python src/main.py --test        # send one clearly-labeled test notification
+    python src/main.py --heartbeat   # health check: confirm data sources work
     python src/main.py --force       # ignore the market-hours check
 
-In GitHub Actions this runs with no flags on a schedule.
+In GitHub Actions the market check runs with no flags on a schedule, and a separate
+weekly workflow runs --heartbeat so that silence can be trusted (no news = calm
+market, not a broken scraper).
 """
 
 from __future__ import annotations
@@ -20,7 +23,7 @@ from zoneinfo import ZoneInfo
 import yaml
 
 import notify
-from data import DataError, fetch_quote
+from data import DataError, IndexQuote, fetch_quote
 from rules import Trigger, evaluate
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -35,12 +38,19 @@ def load_config() -> dict:
 
 
 def load_state() -> dict:
+    default = {
+        "last_date": None,
+        "fired_today": [],
+        "episodes_active": [],
+        "alert_count_today": 0,
+        "error_notified_date": None,
+    }
     if STATE_PATH.exists():
         try:
-            return json.loads(STATE_PATH.read_text(encoding="utf-8"))
+            default.update(json.loads(STATE_PATH.read_text(encoding="utf-8")))
         except json.JSONDecodeError:
             pass
-    return {"last_date": None, "fired_today": [], "episodes_active": [], "alert_count_today": 0}
+    return default
 
 
 def save_state(state: dict) -> None:
@@ -78,10 +88,46 @@ def roll_day(state: dict, today: str) -> None:
         state["alert_count_today"] = 0
 
 
+def fetch_all(config: dict) -> tuple[list[IndexQuote], list[str]]:
+    """Fetch every configured index. Returns (quotes, names-that-failed)."""
+    quotes: list[IndexQuote] = []
+    failed: list[str] = []
+    for idx in config["indices"]:
+        try:
+            quotes.append(fetch_quote(idx["name"], idx["symbol"]))
+        except DataError as exc:
+            print(f"WARN: {exc}", file=sys.stderr)
+            failed.append(idx["name"])
+    return quotes, failed
+
+
+def run_heartbeat(config: dict, dry_run: bool) -> int:
+    """Confirm the data pipeline works, so a quiet week means a calm market."""
+    quotes, failed = fetch_all(config)
+    watched = ", ".join(idx["name"] for idx in config["indices"])
+    if failed:
+        notify.send(
+            f"Couldn't fetch: {', '.join(failed)}. The detector may be missing alerts.",
+            title="Market Down Detector — PROBLEM",
+            dry_run=dry_run,
+        )
+        print(f"Heartbeat: PROBLEM — failed: {failed}")
+        return 1
+    sources = ", ".join(sorted({q.source for q in quotes}))
+    notify.send(
+        f"Healthy — watching {watched} (data via {sources}).",
+        title="Market Down Detector — healthy",
+        dry_run=dry_run,
+    )
+    print("Heartbeat: healthy")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Market down detector")
     parser.add_argument("--dry-run", action="store_true", help="print instead of sending")
     parser.add_argument("--test", action="store_true", help="send one test notification and exit")
+    parser.add_argument("--heartbeat", action="store_true", help="health check and exit")
     parser.add_argument("--force", action="store_true", help="skip the market-hours check")
     args = parser.parse_args()
 
@@ -95,6 +141,10 @@ def main() -> int:
         return 0
 
     config = load_config()
+
+    if args.heartbeat:
+        return run_heartbeat(config, args.dry_run)
+
     limits = config["limits"]
     now_ny = dt.datetime.now(NY)
 
@@ -106,22 +156,33 @@ def main() -> int:
     today = now_ny.strftime("%Y-%m-%d")
     roll_day(state, today)
 
-    # Evaluate every index, collecting all currently-true triggers.
+    quotes, failed = fetch_all(config)
+
+    # Trustworthy silence: if we couldn't get data, say so — at most once per day —
+    # so "no alerts" never silently means "the scraper broke".
+    if failed and state.get("error_notified_date") != today:
+        notify.send(
+            f"Couldn't fetch market data for: {', '.join(failed)}. "
+            f"Alerts for those may be delayed.",
+            title="Market Down Detector — data problem",
+            dry_run=args.dry_run,
+        )
+        if not args.dry_run:
+            state["error_notified_date"] = today
+
+    # Evaluate every index we did get, collecting all currently-true triggers.
     currently_true: list[Trigger] = []
-    for idx in config["indices"]:
-        try:
-            quote = fetch_quote(idx["name"], idx["symbol"])
-        except DataError as exc:
-            print(f"WARN: {exc}", file=sys.stderr)
-            continue
-        currently_true.extend(evaluate(quote, config["triggers"], config.get("footer", "")))
+    for quote in quotes:
+        currently_true.extend(
+            evaluate(quote, config["triggers"], config.get("footer", ""), today=now_ny.date())
+        )
 
     true_ids = {t.id for t in currently_true}
 
     # Re-arm episode triggers that are no longer true (price recovered).
     state["episodes_active"] = [eid for eid in state.get("episodes_active", []) if eid in true_ids]
 
-    # Decide what to actually send.
+    # Decide what to actually send (market alerts only — operational ones above don't count).
     max_per_day = int(limits.get("max_alerts_per_day", 3))
     to_send: list[Trigger] = []
     for t in currently_true:

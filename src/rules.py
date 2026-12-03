@@ -1,12 +1,15 @@
 """Trigger logic — pure functions, no network, no state, easy to unit-test.
 
 `evaluate` takes one index snapshot plus the configured thresholds and returns
-every trigger that is currently true. It does NOT decide whether to actually send
-an alert — deduping and daily limits live in main.py, which owns the state file.
+every trigger that is currently true, each with a short context line so an alert
+reads like "down 3.4% today — 2nd 3%+ drop in 2026 (last: Mar 10)" instead of a
+bare number. It does NOT decide whether to actually send — deduping and daily
+limits live in main.py, which owns the state file.
 """
 
 from __future__ import annotations
 
+import datetime as dt
 from dataclasses import dataclass
 
 from data import IndexQuote
@@ -26,8 +29,46 @@ def _clean_symbol(symbol: str) -> str:
     return symbol.lstrip("^")
 
 
-def evaluate(quote: IndexQuote, triggers_cfg: dict, footer: str) -> list[Trigger]:
+def _ordinal(n: int) -> str:
+    """1 -> '1st', 2 -> '2nd', 3 -> '3rd', 11 -> '11th', ..."""
+    if 10 <= n % 100 <= 20:
+        suffix = "th"
+    else:
+        suffix = {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix}"
+
+
+def _drop_context(quote: IndexQuote, threshold: float, today: dt.date) -> str:
+    """Frequency context for a daily drop of at least `threshold` percent.
+
+    Counts completed trading days THIS CALENDAR YEAR (before today) whose
+    close-to-close drop met the threshold, then frames today as the next one.
+    """
+    year = today.year
+    prior = [
+        d
+        for (d, pct) in quote.daily_changes
+        if d.year == year and d < today and pct <= -threshold
+    ]
+    ordinal = _ordinal(len(prior) + 1)
+    thr = f"{threshold:g}%+"
+    if prior:
+        last = max(prior)
+        # Build the date by hand: strftime("%-d") is not portable to Windows.
+        return f"{ordinal} {thr} drop in {year} (last: {last:%b} {last.day})."
+    return f"first {thr} drop in {year}."
+
+
+def evaluate(
+    quote: IndexQuote,
+    triggers_cfg: dict,
+    footer: str,
+    today: dt.date | None = None,
+) -> list[Trigger]:
     """Return every trigger currently true for this index."""
+    if today is None:
+        today = dt.date.today()
+
     out: list[Trigger] = []
     sym = _clean_symbol(quote.symbol)
     daily = quote.daily_pct          # negative = down on the day
@@ -35,20 +76,18 @@ def evaluate(quote: IndexQuote, triggers_cfg: dict, footer: str) -> list[Trigger
     drop = -daily                     # positive number = how far down today
     below_high = -drawdown            # positive number = how far below the high
 
-    def ctx() -> str:
+    def foot() -> str:
         return f" {footer}" if footer else ""
 
     # --- Daily drops from the previous close ---
     for threshold in sorted(triggers_cfg.get("daily_drops", []), reverse=True):
         if drop >= threshold:
+            ctx = _drop_context(quote, threshold, today)
             out.append(
                 Trigger(
                     id=f"{sym}:daily:{threshold}",
                     kind="daily",
-                    message=(
-                        f"{quote.name} down {drop:.1f}% today "
-                        f"(crossed the {threshold}% drop line).{ctx()}"
-                    ),
+                    message=f"{quote.name} down {drop:.1f}% today — {ctx}{foot()}",
                 )
             )
             break  # only the largest daily-drop line that fired
@@ -62,7 +101,7 @@ def evaluate(quote: IndexQuote, triggers_cfg: dict, footer: str) -> list[Trigger
                     kind="daily",
                     message=(
                         f"{quote.name} down {drop:.1f}% today — "
-                        f"{threshold}% circuit-breaker level.{ctx()}"
+                        f"{threshold}% circuit-breaker level.{foot()}"
                     ),
                 )
             )
@@ -78,7 +117,7 @@ def evaluate(quote: IndexQuote, triggers_cfg: dict, footer: str) -> list[Trigger
                 kind="episode",
                 message=(
                     f"{quote.name} is {below_high:.1f}% below its 52-week high — "
-                    f"bear-market territory ({bear}%+).{ctx()}"
+                    f"bear-market territory ({bear}%+).{foot()}"
                 ),
             )
         )
@@ -89,7 +128,7 @@ def evaluate(quote: IndexQuote, triggers_cfg: dict, footer: str) -> list[Trigger
                 kind="episode",
                 message=(
                     f"{quote.name} is {below_high:.1f}% below its 52-week high — "
-                    f"a correction ({correction}%+).{ctx()}"
+                    f"a correction ({correction}%+).{foot()}"
                 ),
             )
         )

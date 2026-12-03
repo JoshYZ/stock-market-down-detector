@@ -1,0 +1,24 @@
+name: Heartbeat
+
+# A weekly health check so that silence can be trusted: if the data sources ever
+# break, you get a "PROBLEM" notification instead of assuming the market is calm.
+
+on:
+  schedule:
+    - cron: "0 14 * * 1"   # Mondays ~14:00 UTC (market morning in the US)
+  workflow_dispatch:
+
+jobs:
+  heartbeat:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Health check
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+        run: python src/main.py --heartbeat
