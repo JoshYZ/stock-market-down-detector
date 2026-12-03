@@ -108,7 +108,7 @@ def run_heartbeat(config: dict, dry_run: bool) -> int:
     if failed:
         notify.send(
             f"Couldn't fetch: {', '.join(failed)}. The detector may be missing alerts.",
-            title="Market Down Detector — PROBLEM",
+            title="Market Down Detector: PROBLEM",
             dry_run=dry_run,
         )
         print(f"Heartbeat: PROBLEM — failed: {failed}")
@@ -116,7 +116,7 @@ def run_heartbeat(config: dict, dry_run: bool) -> int:
     sources = ", ".join(sorted({q.source for q in quotes}))
     notify.send(
         f"Healthy — watching {watched} (data via {sources}).",
-        title="Market Down Detector — healthy",
+        title="Market Down Detector: healthy",
         dry_run=dry_run,
     )
     print("Heartbeat: healthy")
@@ -164,7 +164,7 @@ def main() -> int:
         notify.send(
             f"Couldn't fetch market data for: {', '.join(failed)}. "
             f"Alerts for those may be delayed.",
-            title="Market Down Detector — data problem",
+            title="Market Down Detector: data problem",
             dry_run=args.dry_run,
         )
         if not args.dry_run:

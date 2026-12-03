@@ -28,12 +28,16 @@ def send(message: str, *, title: str = "Market Down Detector", dry_run: bool = F
     if not topic:
         raise NotifyError("NTFY_TOPIC is not set — cannot send notification")
 
+    # HTTP header values must be latin-1; keep the title safe so an em-dash or other
+    # special character can never crash the send. The message body is UTF-8 and unaffected.
+    safe_title = title.encode("latin-1", "replace").decode("latin-1")
+
     url = f"{NTFY_SERVER.rstrip('/')}/{topic}"
     try:
         resp = requests.post(
             url,
             data=message.encode("utf-8"),
-            headers={"Title": title},
+            headers={"Title": safe_title},
             timeout=20,
         )
         resp.raise_for_status()
