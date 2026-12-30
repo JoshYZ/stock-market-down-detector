@@ -1,7 +1,9 @@
 {
-  "last_date": "2026-12-29",
+  "last_date": "2026-12-30",
   "fired_today": [],
-  "episodes_active": [],
-  "alert_count_today": 0,
+  "episodes_active": [
+    "IXIC:correction"
+  ],
+  "alert_count_today": 1,
   "error_notified_date": null
 }
